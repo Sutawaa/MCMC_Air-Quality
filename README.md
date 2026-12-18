@@ -202,3 +202,9 @@ Pada evaluasi Random Forest dengan lima blok waktu, **interpolasi linear menghas
 
 - Vito, S. (2008). [Air Quality, UCI Machine Learning Repository](https://doi.org/10.24432/C59K5F).
 - Wright, M. N., dan Ziegler, A. (2017). [ranger, implementasi Random Forest](https://doi.org/10.18637/jss.v077.i01).
+
+## Tim Penyusun
+
+1. Azzadillah Aulia Ramadhani (M0501261064)
+2. Hairatun Hisanun (M0501261016)
+3. Wira Adiguna Sutawa (M0501261029)
