@@ -205,6 +205,6 @@ Pada evaluasi Random Forest dengan lima blok waktu, **interpolasi linear menghas
 
 ## Tim Penyusun
 
-1. Azzadillah Aulia Ramadhani (M0501261064)
+1. Azadillah Aulia Ramadhani (M0501261064)
 2. Hairatun Hisanun (M0501261016)
 3. Wira Adiguna Sutawa (M0501261029)
