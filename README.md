@@ -42,7 +42,7 @@ Setelah baris dan kolom kosong dibuang, stempel waktu membentuk deret yang berja
 | 2004-03-10 22:00 | 1,6 | 1.272 | 11,2 | 59,6 |
 | 2004-03-10 23:00 | 1,2 | 1.197 | 11,2 | 59,2 |
 
-## Metodologi
+## Metodologi Penelitian
 
 1. **Prapemrosesan.** Baca CSV, ubah kode `-200` dan `-200,0` menjadi `NA`, buang baris dan kolom kosong, lalu periksa tipe data, urutan waktu, duplikasi, dan kelengkapan.
 2. **Eksplorasi.** Ringkas distribusi dan persentase nilai hilang, buat grafik deret waktu dan boxplot, lalu hitung Spearman dari pasangan pengamatan yang tersedia.
