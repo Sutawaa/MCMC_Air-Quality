@@ -2,7 +2,7 @@
   <img src="figures/banner-air-quality.png" alt="Imputasi MCMC dan Evaluasi Random Forest pada Data Air Quality">
 </h1>
 
-Mini Project Pemrograman Statistika · STA2561
+Mini Project Praktikum Pemrograman Statistika
 
 [Data dan variabel](#data-dan-variabel) · [Eksplorasi](#eksplorasi-data-sebelum-imputasi) · [Hasil imputasi](#hasil-dan-pembahasan-imputasi) · [Evaluasi](#evaluasi-model)
 
@@ -68,15 +68,27 @@ Setelah baris dan kolom kosong dibuang, stempel waktu membentuk deret yang berja
 
 ### Distribusi CO, sensor, dan cuaca
 
-![Delapan histogram pengukuran teramati dengan median tiap variabel](figures/eda-distribusi-variabel.png)
+<p align="center">
+  <a href="figures/eda-distribusi-variabel.png">
+    <img src="figures/eda-distribusi-variabel.png" alt="Delapan histogram pengukuran teramati dengan median tiap variabel" width="620">
+  </a>
+</p>
 
 Distribusi CO menceng ke kanan. Rerata **2,15 mg/m³** lebih tinggi dari median **1,80 mg/m³**, dan persentil ke-95 berada di **4,90 mg/m³**. Separuh tengah pengamatan berada pada rentang **1,10–2,90 mg/m³**. Histogram memakai satuan asli setiap variabel, dengan skala yang disesuaikan per panel.
 
+Ekor kanan menjelaskan mengapa rerata CO tertarik ke atas. Untuk menggambarkan konsentrasi tipikal, median **1,80 mg/m³** lebih tahan terhadap beberapa pembacaan tinggi yang mencapai **11,90 mg/m³**. Garis median membantu membandingkan bentuk distribusi di tiap panel. Tinggi batang antarpanel perlu dibaca pada sumbunya masing-masing karena jumlah pengamatan valid dan rentang nilainya berbeda.
+
 ### Kelengkapan variabel
 
-![Diagram batang persentase nilai hilang per variabel sebelum seleksi](figures/eda-kelengkapan-variabel.png)
+<p align="center">
+  <a href="figures/eda-kelengkapan-variabel.png">
+    <img src="figures/eda-kelengkapan-variabel.png" alt="Diagram batang persentase nilai hilang per variabel sebelum seleksi" width="550">
+  </a>
+</p>
 
 Sebelum imputasi, **1.683 pengukuran CO (17,99%)** hilang. Lima sensor, suhu, dan RH sama-sama kosong pada **366 jam (3,91%)**. Sebanyak **1.647** dari 1.683 jam yang kehilangan CO masih memiliki seluruh pembacaan sensor dan cuaca.
+
+Kelengkapan prediktor dan target berbeda. Pada **1.647 jam**, sensor dan cuaca tersedia saat referensi CO kosong, sehingga keduanya masih dapat membantu memperkirakan CO. Sebaliknya, **330 jam** memiliki CO asli tetapi kehilangan pembacaan sensor dan cuaca. Jam seperti ini dapat berkontribusi pada evaluasi prediksi setelah prediktornya diisi.
 
 | Kondisi CO | Sensor dan cuaca lengkap | Sensor dan cuaca kosong |
 | --- | ---: | ---: |
@@ -85,39 +97,75 @@ Sebelum imputasi, **1.683 pengukuran CO (17,99%)** hilang. Lima sensor, suhu, da
 
 ### Pola nilai hilang menurut bulan dan jam
 
-![Heatmap persentase CO hilang untuk tiap kombinasi bulan dan jam pengamatan](figures/eda-pola-co-hilang.png)
+<p align="center">
+  <a href="figures/eda-pola-co-hilang.png">
+    <img src="figures/eda-pola-co-hilang.png" alt="Heatmap persentase CO hilang untuk tiap kombinasi bulan dan jam pengamatan" width="600">
+  </a>
+</p>
 
 Proporsi CO hilang mencapai **47,18% pada Oktober 2004** dan **1,34% pada Februari 2005**. Sepanjang periode, **54,10%** catatan pukul **04.00** kehilangan CO. Jeda terpanjang berlangsung **173 jam berturut-turut**. Persentase tiap sel dihitung terhadap jumlah jam yang tercatat pada kombinasi bulan dan jam tersebut.
 
+Warna gelap yang berulang di kolom pukul 04.00 menunjukkan pola menurut jam. Warna yang relatif gelap di banyak kolom pada Oktober 2004 menunjukkan pola menurut periode. Ringkasan bulanan dan harian dapat terpengaruh ketika jam-jam yang tercatat memiliki komposisi berbeda. Heatmap menggambarkan pola pencatatan yang terlihat, sedangkan penyebab kehilangan tidak dapat diidentifikasi dari grafik ini.
+
 ### Panjang jeda pengukuran CO
 
-![Jumlah jeda CO dan total jam hilang menurut panjang jeda](figures/eda-panjang-jeda-co.png)
+<p align="center">
+  <a href="figures/eda-panjang-jeda-co.png">
+    <img src="figures/eda-panjang-jeda-co.png" alt="Jumlah jeda CO dan total jam hilang menurut panjang jeda" width="580">
+  </a>
+</p>
 
 Ada **187 jeda** pengukuran CO. Sebanyak **145** berlangsung satu jam. Sebaliknya, **7 jeda** yang masing-masing melebihi 72 jam mencakup **839 jam**, atau hampir separuh dari semua jam dengan CO hilang. Jeda terpanjang berlangsung dari **13 Oktober 2004 pukul 11.00** sampai **20 Oktober 2004 pukul 15.00**, berdasarkan stempel waktu CSV.
 
+Panel jumlah jeda menggambarkan frekuensi kejadian, sedangkan panel jumlah jam menggambarkan besarnya kehilangan. Jeda satu jam menyumbang **145 dari 187 kejadian**, tetapi hanya sekitar **8,6%** dari jam yang hilang. Pada jeda beberapa hari, jarak antara dua pengukuran yang mengapit celah makin besar, sehingga interpolasi lurus mengasumsikan perubahan bertahap dalam rentang yang lebih panjang.
+
 ### Perubahan CO sepanjang periode
 
-![Deret median CO harian dan titik median bulanan sepanjang periode pengamatan](figures/eda-tren-co.png)
+<p align="center">
+  <a href="figures/eda-tren-co.png">
+    <img src="figures/eda-tren-co.png" alt="Deret median CO harian dan titik median bulanan sepanjang periode pengamatan" width="570">
+  </a>
+</p>
 
 Median CO teramati sebesar **1,20 mg/m³ pada Agustus 2004** dan **2,50 mg/m³ pada Oktober 2004**. Perbandingan antarbulan perlu dibaca bersamaan dengan grafik kelengkapan karena jumlah CO yang teramati berbeda dari bulan ke bulan.
 
+Median bulanan merangkum pergeseran pusat distribusi, sementara garis harian memperlihatkan lonjakan yang tersamarkan oleh ringkasan bulanan. Oktober perlu dibaca dengan perhatian khusus karena **47,18%** nilai CO pada bulan itu hilang. Median bulan tersebut menggambarkan jam yang berhasil tercatat.
+
 ### Profil CO menurut jam pengamatan
 
-![Median dan rentang antarkuartil CO teramati untuk setiap jam dalam sehari](figures/eda-profil-co-per-jam.png)
+<p align="center">
+  <a href="figures/eda-profil-co-per-jam.png">
+    <img src="figures/eda-profil-co-per-jam.png" alt="Median dan rentang antarkuartil CO teramati untuk setiap jam dalam sehari" width="550">
+  </a>
+</p>
 
 Median CO teramati mencapai **2,90 mg/m³ pada pukul 09.00** dan **3,50 mg/m³ pada pukul 19.00**. Pada pukul **04.00 dan 05.00**, mediannya **0,60 mg/m³**. Median pukul 04.00 dihitung dari **179** pengamatan, sedangkan median pukul 19.00 dari **334** pengamatan.
 
+Pita antarkuartil lebih lebar menjelang sore dan malam dibandingkan sebelum fajar. Artinya, selain mediannya lebih tinggi, separuh tengah konsentrasi teramati juga lebih beragam pada jam sore dan malam. Sampel yang lebih sedikit pada pukul 04.00 membuat profil jam itu lebih bergantung pada pengukuran yang tersedia.
+
 ### Heatmap korelasi Spearman
 
-![Heatmap Spearman antara CO, lima respons sensor, suhu, dan kelembapan relatif](figures/heatmap-spearman.png)
+<p align="center">
+  <a href="figures/heatmap-spearman.png">
+    <img src="figures/heatmap-spearman.png" alt="Heatmap Spearman antara CO, lima respons sensor, suhu, dan kelembapan relatif" width="500">
+  </a>
+</p>
 
 Biru kehijauan menunjukkan korelasi positif dan jingga menunjukkan korelasi negatif. Koefisien dihitung dari pasangan pengamatan yang tersedia sebelum imputasi. Di antara prediktor terpilih, Sensor 2 memiliki korelasi positif paling kuat dengan CO (**ρ = 0,927**), sementara Sensor 3 memiliki korelasi negatif paling kuat (**ρ = −0,811**).
 
+Sensor 1 dan Sensor 2 juga bergerak searah (**ρ ≈ 0,89**), sehingga keduanya dapat membawa sebagian informasi yang tumpang tindih. Koefisien Spearman merangkum hubungan berdasarkan peringkat. Nilainya tidak langsung menunjukkan besarnya kontribusi suatu sensor saat Random Forest memakai seluruh prediktor secara bersamaan.
+
 ### Hubungan prediktor dengan CO
 
-![Diagram sebar CO terhadap Sensor 2, Sensor 3, suhu, dan kelembapan relatif](figures/eda-hubungan-prediktor-co.png)
+<p align="center">
+  <a href="figures/eda-hubungan-prediktor-co.png">
+    <img src="figures/eda-hubungan-prediktor-co.png" alt="Diagram sebar CO terhadap Sensor 2, Sensor 3, suhu, dan kelembapan relatif" width="620">
+  </a>
+</p>
 
 CO cenderung naik seiring pembacaan Sensor 2 dan turun seiring pembacaan Sensor 3. Pada suhu dan RH, pola monotonnya lebih lemah. Garis jingga menghubungkan median pengamatan dalam sepuluh kelompok nilai prediktor.
+
+Pada Sensor 2, median CO meningkat sepanjang kelompok pembacaan. Pada Sensor 3, penurunan paling jelas terlihat di bagian awal kurva, lalu polanya lebih landai. Kurva suhu dan RH lebih datar, dengan sebaran CO yang tetap lebar pada pembacaan cuaca yang mirip. Ini menjelaskan mengapa kedua pengukuran cuaca hanya memberi pola monoton yang lemah saat dilihat satu per satu.
 
 ## Hasil dan pembahasan imputasi
 
@@ -125,19 +173,35 @@ Pada **36 jam** yang kehilangan CO sekaligus seluruh sensor dan cuaca, estimasi 
 
 ### Jejak rantai MCMC
 
-![Trace plot parameter rataan log CO untuk dua rantai MCMC setelah burn-in](figures/mcmc-trace-co.png)
+<p align="center">
+  <a href="figures/mcmc-trace-co.png">
+    <img src="figures/mcmc-trace-co.png" alt="Trace plot parameter rataan log CO untuk dua rantai MCMC setelah burn-in" width="540">
+  </a>
+</p>
 
 Grafik memperlihatkan pergerakan rataan log(CO) dari kedua rantai setelah iterasi awal. Ini merupakan pemeriksaan visual untuk satu parameter model.
 
+Kedua rantai berulang kali melintasi rentang yang sama, sekitar **0,48–0,51** pada skala log. Tidak tampak pemisahan yang bertahan sepanjang sampel yang ditampilkan. Kesesuaian visual ini mendukung pemeriksaan awal untuk rataan log(CO), sedangkan kestabilan parameter lain memerlukan diagnostik masing-masing.
+
 ### Deret CO teramati dan hasil kedua imputasi
 
-![CO teramati, imputasi MCMC, dan interpolasi linear pada minggu pertama serta jeda terpanjang](figures/banding-imputasi-deret-co.png)
+<p align="center">
+  <a href="figures/banding-imputasi-deret-co.png">
+    <img src="figures/banding-imputasi-deret-co.png" alt="CO teramati, imputasi MCMC, dan interpolasi linear pada minggu pertama serta jeda terpanjang" width="610">
+  </a>
+</p>
 
 Visualisasi deskriptif menggunakan imputasi pada seluruh deret. Panel atas menampilkan 168 jam pertama, ketika kebanyakan celah yang tampak relatif singkat. Panel bawah memperbesar jeda terpanjang pada Oktober 2004. Pada jeda ini, interpolasi menghubungkan pengukuran di kedua ujung dengan garis lurus, sementara estimasi MCMC berubah seiring informasi sensor, cuaca, dan waktu yang tersedia. Bentuk kurva memperlihatkan perbedaan hasil pengisian, sedangkan konsentrasi CO sebenarnya pada jeda itu tidak teramati.
 
+Di area berarsir, garis interpolasi tidak memuat puncak dan lembah harian di antara kedua titik pengapit. Kurva MCMC memuat beberapa puncak karena menggunakan prediktor yang tersedia pada tiap jam. Dengan demikian, pilihan metode sangat memengaruhi bentuk deret lengkap ketika celah panjang dan pengamatan CO jarang tersedia.
+
 ### Distribusi nilai pengisi
 
-![Boxplot CO teramati serta hasil imputasi MCMC dan interpolasi linear](figures/banding-imputasi-distribusi-co.png)
+<p align="center">
+  <a href="figures/banding-imputasi-distribusi-co.png">
+    <img src="figures/banding-imputasi-distribusi-co.png" alt="Boxplot CO teramati serta hasil imputasi MCMC dan interpolasi linear" width="570">
+  </a>
+</p>
 
 | Kelompok CO | Jumlah | Q1 | Median | Q3 |
 | --- | ---: | ---: | ---: | ---: |
@@ -146,6 +210,8 @@ Visualisasi deskriptif menggunakan imputasi pada seluruh deret. Panel atas menam
 | Isian interpolasi linear | 1.683 | 0,90 | 1,74 | 2,99 |
 
 Semua statistik CO menggunakan mg/m³. Pada **1.683 jam yang sama**, median isian MCMC lebih rendah dan rentang antarkuartilnya lebih sempit daripada interpolasi. Sejumlah estimasi MCMC melampaui maksimum CO teramati (**11,90 mg/m³**). Nilai asli pada jam yang hilang tidak tersedia untuk mengukur galat imputasi secara langsung.
+
+Separuh tengah isian MCMC berada pada **0,86–2,07 mg/m³**, sedangkan interpolasi mencakup **0,90–2,99 mg/m³**. Isian MCMC dengan demikian lebih terkonsentrasi pada nilai rendah berdasarkan kuartil, tetapi beberapa nilainya berada jauh di ekor kanan. Boxplot perlu dibaca dari posisi kotak sekaligus titik ekstrem karena keduanya memberi informasi yang berbeda.
 
 ## Evaluasi model
 
@@ -174,21 +240,39 @@ Target model adalah CO pada jam yang sama dengan pembacaan sensor dan cuaca. Set
 | 5 | 1.781 | 0,413 | 0,663 | 0,767 | 0,406 | 0,634 | 0,787 |
 | **Gabungan** | **7.674** | **0,359** | **0,597** | **0,831** | **0,352** | **0,562** | **0,850** |
 
-![MAE dan RMSE Random Forest dengan MCMC dan interpolasi linear pada lima blok uji](figures/banding-rf-galat-per-fold.png)
+<p align="center">
+  <a href="figures/banding-rf-galat-per-fold.png">
+    <img src="figures/banding-rf-galat-per-fold.png" alt="MAE dan RMSE Random Forest dengan MCMC dan interpolasi linear pada lima blok uji" width="600">
+  </a>
+</p>
 
 Skor gabungan dihitung langsung dari **7.674 prediksi uji per workflow**. MCMC menghasilkan RMSE lebih rendah pada fold 1 dan 3. Interpolasi lebih rendah pada fold 2, 4, dan 5. RMSE kedua metode paling tinggi pada fold 4. Selisih terbesar juga terjadi pada fold tersebut, sekitar **0,083 mg/m³** sebelum pembulatan.
 
+Dari hasil sebelum pembulatan, RMSE gabungan berkurang sekitar **5,8%** ketika prediktor diisi dengan interpolasi. Sebagian besar jarak antarmetode tampak pada fold 4, sedangkan batang pada fold 1–3 lebih berdekatan. Karena tiap fold mewakili rentang waktu yang berbeda, skor gabungan perlu dibaca bersama variasi hasil antarblok.
+
 ### CO aktual versus prediksi Random Forest
 
-![Dua diagram sebar CO aktual versus prediksi Random Forest setelah MCMC dan interpolasi linear](figures/banding-rf-aktual-prediksi.png)
+<p align="center">
+  <a href="figures/banding-rf-aktual-prediksi.png">
+    <img src="figures/banding-rf-aktual-prediksi.png" alt="Dua diagram sebar CO aktual versus prediksi Random Forest setelah MCMC dan interpolasi linear" width="620">
+  </a>
+</p>
 
 Kedua panel memakai skala yang sama. Garis putus-putus menunjukkan prediksi yang sama dengan pengukuran. Pada kedua workflow, sejumlah pengamatan CO tinggi berada di bawah garis diagonal, yang menunjukkan prediksi terlalu rendah pada titik tersebut.
 
+Kumpulan titik lebih rapat di sekitar diagonal pada konsentrasi rendah hingga sedang. Pada CO aktual yang tinggi, sebaran vertikal melebar dan beberapa titik berada jauh di bawah garis acuan. Pola itu memperlihatkan bahwa skor gabungan merangkum pengamatan dengan tingkat kesulitan prediksi yang beragam.
+
 ### Arah dan sebaran residual
 
-![Boxplot residual Random Forest setelah MCMC dan interpolasi linear di setiap blok uji](figures/banding-rf-residual.png)
+<p align="center">
+  <a href="figures/banding-rf-residual.png">
+    <img src="figures/banding-rf-residual.png" alt="Boxplot residual Random Forest setelah MCMC dan interpolasi linear di setiap blok uji" width="580">
+  </a>
+</p>
 
 Residual dihitung sebagai CO aktual dikurangi prediksi. Median residual fold 4 adalah **+0,295 mg/m³** untuk MCMC dan **+0,272 mg/m³** untuk interpolasi, yang menunjukkan kecenderungan prediksi rendah pada kedua workflow. Pada fold 5, median residual kedua metode negatif (**−0,110** dan **−0,123 mg/m³**).
+
+Garis nol menunjukkan kecocokan prediksi dengan pengukuran. Kotak fold 4 bergeser ke arah positif dan memiliki titik ekstrem positif pada kedua workflow, selaras dengan RMSE yang tinggi di blok itu. Median negatif pada fold 5 menunjukkan kecenderungan prediksi sedikit terlalu tinggi di pusat distribusi, meskipun sebagian titik tetap memiliki galat ke arah sebaliknya.
 
 ### Ruang lingkup penilaian
 
@@ -208,3 +292,4 @@ Pada evaluasi Random Forest dengan lima blok waktu, **interpolasi linear menghas
 1. Azadillah Aulia Ramadhani (M0501261064)
 2. Hairatun Hisanun (M0501261016)
 3. Wira Adiguna Sutawa (M0501261029)
+
