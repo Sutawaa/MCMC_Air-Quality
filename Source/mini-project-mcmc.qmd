@@ -1,0 +1,823 @@
+---
+title: "Imputasi MCMC dan Evaluasi Random Forest pada Data Air Quality"
+subtitle: "Perbandingan dengan interpolasi linear | Mini Project STA2561"
+lang: id
+format:
+  html:
+    toc: true
+    code-fold: false
+params:
+  file_csv: null
+  folder_gambar: "output/figures-r"
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: fig-banner-air-quality
+#| out-width: "80%"
+banner <- file.path("figures", "banner-air-quality.png")
+knitr::include_graphics(banner)
+```
+
+## 1. Data Air Quality dan prapemrosesan
+
+Analisis menggunakan pengamatan per jam dari [Air Quality di UCI Machine Learning Repository](https://doi.org/10.24432/C59K5F). Tujuannya memperkirakan konsentrasi karbon monoksida (CO) dari respons sensor, cuaca, dan waktu pengamatan setelah prediktor yang hilang diisi.
+
+Pasang paket `rmarkdown`, `ggplot2`, `norm`, dan `ranger` sekali dari konsol RStudio. Jalankan chunk **pilih-file** secara interaktif untuk memilih CSV. Tombol **Render** menggunakan `AirQualityUCI.csv` di folder dokumen, atau jalur yang diberikan melalui parameter `file_csv`.
+
+```{r}
+#| label: pilih-file
+library(ggplot2)
+file_data <- get0("params", ifnotfound = list())$file_csv
+if (is.null(file_data)) {
+  file_data <- if (interactive()) file.choose() else "AirQualityUCI.csv"
+}
+```
+
+### Bersihkan data dan periksa stempel waktu
+
+Kode `-200` dan `-200,0` dibaca sebagai `NA`. Baris serta kolom yang seluruhnya kosong dibuang, kemudian catatan diurutkan dan diperiksa agar setiap jam muncul satu kali.
+
+```{r}
+#| label: baca-dan-bersihkan
+data_awal <- read.table(
+  file_data, header = TRUE, sep = ";", dec = ",",
+  na.strings = c("", "-200", "-200,0"), check.names = FALSE
+)
+data <- data_awal[, colSums(!is.na(data_awal)) > 0, drop = FALSE]
+data <- data[rowSums(!is.na(data)) > 0, , drop = FALSE]
+data$waktu <- as.POSIXct(
+  paste(data$Date, data$Time), format = "%d/%m/%Y %H.%M.%S", tz = "UTC"
+)
+stopifnot(!anyNA(data$waktu), !anyDuplicated(data$waktu))
+data <- data[order(data$waktu), ]
+stopifnot(all(diff(as.numeric(data$waktu)) == 3600))
+```
+
+```{r}
+#| label: struktur-data
+dim(data)
+range(data$waktu)
+head(data[c("waktu", "CO(GT)", "PT08.S1(CO)", "T", "RH")])
+```
+
+### Ringkasan data dan kelengkapan
+
+```{r}
+#| label: ringkasan-data
+angka <- data[vapply(data, is.numeric, logical(1))]
+audit <- data.frame(
+  Variabel = names(angka),
+  Teramati = colSums(!is.na(angka)),
+  Hilang = colSums(is.na(angka)),
+  Persen_hilang = 100 * colMeans(is.na(angka)),
+  row.names = NULL
+)
+rho <- cor(angka, method = "spearman", use = "pairwise.complete.obs")
+summary(angka)
+```
+
+```{r}
+#| label: audit-nilai-hilang
+knitr::kable(audit[order(-audit$Persen_hilang), ], digits = 2)
+```
+
+### Pilih variabel model
+
+CO dari alat referensi menjadi target. Masukan model terdiri atas lima respons sensor, suhu, kelembapan relatif, dan fitur siklus waktu. `NMHC(GT)` memiliki sekitar 90% nilai hilang. Konsentrasi referensi gas lain dikeluarkan karena model menggunakan sensor dan cuaca sebagai masukan. `RH` mewakili kelembapan.
+
+```{r}
+#| label: pilih-variabel
+nama_sensor <- c("PT08.S1(CO)", "PT08.S2(NMHC)", "PT08.S3(NOx)",
+                 "PT08.S4(NO2)", "PT08.S5(O3)")
+kolom_asli <- c("CO(GT)", nama_sensor, "T", "RH")
+data_model <- data[c("waktu", kolom_asli)]
+nama_udara <- c("CO", paste0("Sensor_", 1:5), "Suhu", "RH")
+names(data_model)[-1] <- nama_udara
+```
+
+```{r}
+#| label: fitur-waktu
+jam <- as.integer(format(data_model$waktu, "%H", tz = "UTC"))
+hari <- as.integer(format(data_model$waktu, "%j", tz = "UTC"))
+data_model$Sin_jam <- sin(2 * pi * jam / 24)
+data_model$Cos_jam <- cos(2 * pi * jam / 24)
+data_model$Sin_tahun <- sin(2 * pi * hari / 365.25)
+data_model$Cos_tahun <- cos(2 * pi * hari / 365.25)
+fitur <- setdiff(names(data_model), c("waktu", "CO"))
+co_hilang <- is.na(data_model$CO)
+```
+
+## 2. Eksplorasi dan visualisasi sebelum imputasi
+
+Statistik dan grafik di bagian ini menggunakan nilai yang teramati. Korelasi Spearman dihitung dari pasangan yang tersedia, sehingga jumlah data dapat berbeda untuk setiap pasangan.
+
+```{r}
+#| label: tema-grafik
+metode <- c("MCMC", "Interpolasi linear")
+warna <- c("MCMC" = "#006A68", "Interpolasi linear" = "#A44726", "Teramati" = "#183642")
+satuan_co <- expression("CO (mg/" * m^3 * ")")
+angka_id <- scales::label_number(decimal.mark = ",", big.mark = ".")
+label_jam <- function(x) sprintf("%02d:00", as.integer(x))
+tema <- theme_minimal(base_size = 13) + theme(
+  text = element_text(colour = "#183642"),
+  plot.title = element_text(face = "bold", size = 19),
+  plot.subtitle = element_text(colour = "#435C65", margin = margin(b = 11)),
+  plot.title.position = "plot", strip.text = element_text(face = "bold"),
+  axis.text = element_text(colour = "#435C65"),
+  panel.grid.minor = element_blank(),
+  panel.grid.major = element_line(colour = "#DCEAEA"),
+  panel.spacing = grid::unit(1, "lines"), legend.position = "bottom"
+)
+theme_set(tema)
+```
+
+### Distribusi CO, sensor, dan cuaca
+
+```{r}
+#| label: fig-eda-distribusi-variabel
+#| fig-cap: "Histogram pengukuran teramati dengan median masing-masing variabel."
+#| fig-width: 9
+#| fig-height: 6
+distribusi <- stack(data_model[nama_udara])
+names(distribusi) <- c("Nilai", "Variabel")
+distribusi <- distribusi[!is.na(distribusi$Nilai), ]
+median_variabel <- aggregate(Nilai ~ Variabel, distribusi, median)
+label_panel <- setNames(c("CO (mg/m^3)", paste("Sensor", 1:5), "Suhu (derajat C)", "RH (%)"),
+                       nama_udara)
+grafik_hist <- ggplot(distribusi, aes(Nilai)) +
+  geom_histogram(bins = 26, fill = warna[["MCMC"]], colour = "white", linewidth = .25) +
+  geom_vline(data = median_variabel, aes(xintercept = Nilai), linetype = 2,
+             colour = warna[["Interpolasi linear"]]) +
+  facet_wrap(~ Variabel, scales = "free", ncol = 4, labeller = as_labeller(label_panel)) +
+  scale_x_continuous(labels = angka_id, n.breaks = 4) +
+  scale_y_continuous(labels = angka_id, n.breaks = 4) +
+  labs(title = "Distribusi pengukuran teramati",
+       subtitle = "Garis putus-putus menandai median tiap variabel.",
+       x = "Nilai pengukuran", y = "Jumlah pengamatan")
+grafik_hist
+```
+
+Distribusi CO menceng ke kanan. Pembacaan tinggi menarik rerata di atas median.
+
+### Kelengkapan variabel
+
+```{r}
+#| label: fig-eda-nilai-hilang
+#| fig-cap: "Persentase nilai hilang pada setiap variabel."
+#| fig-width: 9
+#| fig-height: 5
+grafik_hilang <- ggplot(audit, aes(Persen_hilang, reorder(Variabel, Persen_hilang))) +
+  geom_col(fill = warna[["MCMC"]]) +
+  labs(title = "Nilai hilang per variabel", x = "Persentase nilai hilang", y = NULL)
+grafik_hilang
+```
+
+Kelengkapan target dan prediktor berbeda. Sensor dan cuaca masih tersedia pada sebagian besar jam yang kehilangan CO.
+
+### Pola nilai hilang menurut bulan dan jam
+
+```{r}
+#| label: fig-eda-pola-co-hilang
+#| fig-cap: "Persentase CO hilang menurut bulan dan jam."
+#| fig-width: 9
+#| fig-height: 6
+jam_bulan <- aggregate(
+  hilang ~ Jam + Bulan,
+  data.frame(hilang = co_hilang, Jam = jam,
+             Bulan = format(data_model$waktu, "%Y-%m", tz = "UTC")),
+  mean
+)
+grafik_pola <- ggplot(jam_bulan, aes(Jam, Bulan, fill = hilang)) +
+  geom_tile(colour = "white") +
+  scale_x_continuous(breaks = seq(0, 22, 2), labels = label_jam) +
+  scale_y_discrete(limits = rev(sort(unique(jam_bulan$Bulan)))) +
+  scale_fill_gradient(low = "#EEF7F3", high = warna[["MCMC"]],
+                      limits = c(0, 1), breaks = seq(0, 1, .25),
+                      labels = scales::label_percent(), name = "CO hilang") +
+  labs(title = "Kapan pengukuran CO hilang?",
+       subtitle = "Setiap sel menunjukkan persentase CO hilang pada kombinasi bulan dan jam.",
+       x = "Jam pengamatan", y = "Bulan") +
+  theme(legend.position = "right")
+grafik_pola
+```
+
+Pada pukul 04.00, 54,10% catatan CO hilang. Oktober 2004 juga memiliki persentase kehilangan tinggi di banyak jam. Persentase setiap sel memakai jumlah catatan pada kombinasi bulan dan jam yang bersangkutan.
+
+### Panjang jeda pengukuran CO
+
+```{r}
+#| label: fig-eda-panjang-jeda-co
+#| fig-cap: "Jumlah jeda dan total jam yang hilang menurut panjang jeda."
+#| fig-width: 9
+#| fig-height: 5
+jeda <- rle(co_hilang)
+panjang_jeda <- jeda$lengths[jeda$values]
+kategori_jeda <- cut(panjang_jeda, c(0, 1, 6, 24, 72, Inf),
+                     labels = c("1 jam", "2-6 jam", "7-24 jam", "25-72 jam", ">72 jam"))
+ringkasan_jeda <- rbind(
+  data.frame(Kategori = levels(kategori_jeda), Jumlah = as.integer(table(kategori_jeda)),
+             Ukuran = "Jumlah jeda"),
+  data.frame(Kategori = levels(kategori_jeda),
+             Jumlah = as.numeric(tapply(panjang_jeda, kategori_jeda, sum)),
+             Ukuran = "Jumlah jam hilang")
+)
+ringkasan_jeda$Kategori <- factor(ringkasan_jeda$Kategori, levels = levels(kategori_jeda))
+grafik_jeda <- ggplot(ringkasan_jeda, aes(Kategori, Jumlah, fill = Ukuran)) +
+  geom_col(width = .65, na.rm = TRUE) +
+  geom_text(aes(label = Jumlah), vjust = -.35, size = 3.6, na.rm = TRUE) +
+  facet_wrap(~ Ukuran, scales = "free_y") +
+  scale_fill_manual(values = c("Jumlah jam hilang" = warna[["Interpolasi linear"]],
+                               "Jumlah jeda" = warna[["MCMC"]]), guide = "none") +
+  scale_y_continuous(labels = angka_id, expand = expansion(mult = c(0, .13))) +
+  labs(title = "Seberapa panjang jeda pengukuran CO?",
+       subtitle = "Satu jeda mencakup satu atau lebih jam berturut-turut dengan CO hilang.",
+       x = "Panjang jeda", y = NULL)
+grafik_jeda
+```
+
+Ada 145 jeda satu jam, sedangkan tujuh jeda di atas 72 jam mencakup 839 jam. Jadi, jeda pendek paling sering terjadi dan jeda panjang menyumbang hampir separuh total waktu yang hilang.
+
+### Perubahan CO sepanjang periode
+
+```{r}
+#| label: fig-eda-tren-co
+#| fig-cap: "Median CO per hari dan per bulan."
+#| fig-width: 9
+#| fig-height: 5
+observasi <- data.frame(CO = data_model$CO[!co_hilang], Jam = jam[!co_hilang],
+                        Tanggal = as.Date(data_model$waktu[!co_hilang], tz = "UTC"))
+median_harian <- aggregate(CO ~ Tanggal, observasi, median)
+kalender <- data.frame(Tanggal = seq(min(as.Date(data_model$waktu)),
+                                      max(as.Date(data_model$waktu)), by = "day"))
+median_harian <- merge(kalender, median_harian, all.x = TRUE)
+median_harian$Segmen <- cumsum(is.na(median_harian$CO))
+observasi$Bulan <- format(observasi$Tanggal, "%Y-%m")
+median_bulanan <- aggregate(CO ~ Bulan, observasi, median)
+median_bulanan$Tanggal <- pmax(min(kalender$Tanggal),
+                             pmin(max(kalender$Tanggal), as.Date(paste0(median_bulanan$Bulan, "-15"))))
+grafik_tren <- ggplot(median_harian, aes(Tanggal, CO)) +
+  geom_line(aes(group = Segmen), colour = "#7A9E9C", na.rm = TRUE) +
+  geom_line(data = median_bulanan, colour = warna[["Interpolasi linear"]]) +
+  geom_point(data = median_bulanan, colour = warna[["Interpolasi linear"]]) +
+  scale_x_date(date_breaks = "2 months", date_labels = "%m/%Y") +
+  labs(title = "Perubahan konsentrasi CO sepanjang periode",
+       subtitle = "Garis hijau menunjukkan median harian. Titik jingga menandai median bulanan.",
+       x = "Tanggal pengamatan", y = satuan_co)
+grafik_tren
+```
+
+Median harian memperlihatkan fluktuasi yang diringkas oleh median bulanan. Bulan dengan banyak CO hilang mewakili jam yang berhasil tercatat.
+
+### Profil CO menurut jam pengamatan
+
+```{r}
+#| label: fig-eda-profil-co-per-jam
+#| fig-cap: "Median dan rentang antarkuartil CO menurut jam."
+#| fig-width: 9
+#| fig-height: 5
+profil <- do.call(rbind, lapply(split(observasi$CO, observasi$Jam), function(co) {
+  quantile(co, c(.25, .5, .75), names = FALSE)
+}))
+profil <- data.frame(Jam = as.integer(rownames(profil)), Q1 = profil[, 1],
+                     Median = profil[, 2], Q3 = profil[, 3])
+grafik_jam <- ggplot(profil, aes(Jam, Median)) +
+  geom_ribbon(aes(ymin = Q1, ymax = Q3), fill = "#BDDFD8") +
+  geom_line(colour = warna[["MCMC"]]) + geom_point(colour = warna[["MCMC"]]) +
+  scale_x_continuous(breaks = seq(0, 22, 2), labels = label_jam) +
+  labs(title = "Profil konsentrasi CO menurut jam",
+       subtitle = "Kurva menunjukkan median. Pita menunjukkan kuartil pertama hingga ketiga.",
+       x = "Jam pengamatan", y = satuan_co)
+grafik_jam
+```
+
+Pada data yang tersedia, median CO memperlihatkan puncak sekitar pukul 09.00 dan 19.00.
+
+### Heatmap korelasi Spearman
+
+```{r}
+#| label: fig-eda-korelasi-spearman
+#| fig-cap: "Korelasi Spearman sebelum imputasi."
+#| fig-width: 9
+#| fig-height: 6
+rho_model <- rho[kolom_asli, kolom_asli]
+dimnames(rho_model) <- list(nama_udara, nama_udara)
+pasangan <- as.data.frame(as.table(rho_model), responseName = "Korelasi")
+grafik_spearman <- ggplot(pasangan, aes(Var1, Var2, fill = Korelasi)) +
+  geom_tile(colour = "white") +
+  geom_text(aes(label = formatC(Korelasi, digits = 2, format = "f", decimal.mark = ","),
+                colour = abs(Korelasi) > .68), size = 3.4) +
+  scale_colour_manual(values = c("TRUE" = "white", "FALSE" = "#183642"), guide = "none") +
+  scale_fill_gradient2(low = warna[["Interpolasi linear"]], high = warna[["MCMC"]],
+                       limits = c(-1, 1), breaks = seq(-1, 1, .5), labels = angka_id, name = NULL) +
+  scale_y_discrete(limits = rev(nama_udara)) + coord_equal() +
+  labs(title = "Korelasi Spearman sebelum imputasi", x = NULL, y = NULL) +
+  theme(legend.position = "right", axis.text.x = element_text(angle = 90, hjust = 1),
+        plot.title = element_text(hjust = .5))
+grafik_spearman
+```
+
+Sensor 2 berkorelasi positif kuat dengan CO, sedangkan Sensor 3 memiliki hubungan negatif yang kuat.
+
+### Hubungan prediktor dengan CO
+
+```{r}
+#| label: fig-eda-hubungan-prediktor-co
+#| fig-cap: "Pasangan CO dengan sensor terpilih, suhu, dan kelembapan."
+#| fig-width: 9
+#| fig-height: 6
+sebar <- do.call(rbind, lapply(c("Sensor_2", "Sensor_3", "Suhu", "RH"), function(nama) {
+  data.frame(Prediktor = nama, Nilai = data_model[[nama]], CO = data_model$CO)
+}))
+sebar <- sebar[complete.cases(sebar), ]
+sebar$Prediktor <- factor(sebar$Prediktor, levels = c("Sensor_2", "Sensor_3", "Suhu", "RH"))
+median_desil <- do.call(rbind, lapply(split(sebar, sebar$Prediktor), function(d) {
+  batas <- unique(quantile(d$Nilai, seq(0, 1, .1), names = FALSE))
+  kelompok <- cut(d$Nilai, batas, include.lowest = TRUE)
+  titik <- aggregate(cbind(Nilai, CO) ~ kelompok, data = d, FUN = median)
+  transform(titik, Prediktor = d$Prediktor[1])
+}))
+grafik_sebar <- ggplot(sebar, aes(Nilai, CO)) +
+  geom_point(alpha = .18, size = .7, colour = warna[["MCMC"]]) +
+  geom_line(data = median_desil, colour = warna[["Interpolasi linear"]], linewidth = .9) +
+  facet_wrap(~ Prediktor, scales = "free_x", ncol = 2, labeller = as_labeller(label_panel)) +
+  scale_x_continuous(labels = angka_id) + scale_y_continuous(labels = angka_id) +
+  labs(title = "Hubungan empat prediktor dengan CO",
+       subtitle = "Garis jingga menghubungkan median CO pada tiap desil prediktor.",
+       x = NULL, y = satuan_co)
+grafik_sebar
+```
+
+Median CO naik seiring respons Sensor 2 dan turun ketika pembacaan Sensor 3 meningkat. Pada suhu dan kelembapan, median CO relatif datar dan sebaran titiknya lebih lebar.
+
+## 3. Imputasi MCMC dan interpolasi linear
+
+MCMC menggunakan *data augmentation* pada model normal multivariat dan memulai rantai dari estimasi EM. Dua rantai menjalani 100 iterasi awal dan masing-masing menyimpan 25 sampel parameter dengan selang lima iterasi. Nilai hilang diisi dengan rata-rata estimasi bersyarat dari sampel parameter. CO dimodelkan pada skala log, lalu dikembalikan ke mg/m³.
+
+Interpolasi linear memakai dua pengamatan yang mengapit nilai hilang. Di ujung deret digunakan pengamatan terdekat.
+
+```{r}
+#| label: rantai-mcmc
+ambil_rantai <- function(ringkasan, awal, seed) {
+  norm::rngseed(seed)
+  theta <- norm::da.norm(ringkasan, awal, steps = 100)
+  sampel <- vector("list", 25)
+  for (i in seq_along(sampel)) {
+    theta <- norm::da.norm(ringkasan, theta, steps = 5)
+    sampel[[i]] <- norm::getparam.norm(ringkasan, theta)
+  }
+  sampel
+}
+
+fit_mcmc <- function(latih, seed = 2561L) {
+  ringkasan <- norm::prelim.norm(as.matrix(latih))
+  awal <- norm::em.norm(ringkasan, showits = FALSE)
+  list(ambil_rantai(ringkasan, awal, seed),
+       ambil_rantai(ringkasan, awal, seed + 1L))
+}
+```
+
+```{r}
+#| label: estimasi-bersyarat
+isi_pola <- function(x, baris, kolom_hilang, sampel) {
+  kolom_ada <- setdiff(seq_len(ncol(x)), kolom_hilang)
+  x_ada <- x[baris, kolom_ada, drop = FALSE]
+  estimasi <- lapply(sampel, function(p) {
+    v_ada <- p$sigma[kolom_ada, kolom_ada, drop = FALSE]
+    v_silang <- p$sigma[kolom_ada, kolom_hilang, drop = FALSE]
+    deviasi <- sweep(x_ada, 2, p$mu[kolom_ada], "-")
+    sweep(deviasi %*% solve(v_ada, v_silang), 2, p$mu[kolom_hilang], "+")
+  })
+  Reduce("+", estimasi) / length(estimasi)
+}
+```
+
+```{r}
+#| label: isi-mcmc
+isi_mcmc <- function(data_baru, rantai) {
+  x <- as.matrix(data_baru)
+  hilang <- is.na(x)
+  pola <- apply(hilang, 1, paste0, collapse = "")
+  sampel <- c(rantai[[1]], rantai[[2]])
+  baris_hilang <- which(rowSums(hilang) > 0)
+  for (baris in split(baris_hilang, pola[baris_hilang])) {
+    kolom <- which(hilang[baris[1], ])
+    x[baris, kolom] <- isi_pola(x, baris, kolom, sampel)
+  }
+  as.data.frame(x)
+}
+```
+
+```{r}
+#| label: fungsi-interpolasi
+isi_linear <- function(y, waktu) {
+  hilang <- is.na(y)
+  if (any(hilang)) {
+    stopifnot(sum(!hilang) >= 2L)
+    y[hilang] <- approx(waktu[!hilang], y[!hilang], xout = waktu[hilang], rule = 2)$y
+  }
+  y
+}
+```
+
+```{r}
+#| label: imputasi-deskriptif
+waktu_numerik <- as.numeric(data_model$waktu)
+input_imputasi <- data_model[c("CO", fitur)]
+stopifnot(all(input_imputasi$CO[!co_hilang] > 0))
+input_imputasi$CO <- log(input_imputasi$CO)
+rantai_deskriptif <- fit_mcmc(input_imputasi)
+data_mcmc <- isi_mcmc(input_imputasi, rantai_deskriptif)
+data_mcmc$CO[co_hilang] <- exp(data_mcmc$CO[co_hilang])
+data_mcmc$CO[!co_hilang] <- data_model$CO[!co_hilang]
+data_linear <- as.data.frame(lapply(data_model[c("CO", fitur)], isi_linear,
+                                   waktu = waktu_numerik))
+stopifnot(!anyNA(data_mcmc), !anyNA(data_linear))
+```
+
+```{r}
+#| label: audit-imputasi
+knitr::kable(data.frame(
+  Variabel = nama_udara,
+  Sebelum = colSums(is.na(data_model[nama_udara])),
+  MCMC = colSums(is.na(data_mcmc[nama_udara])),
+  Interpolasi = colSums(is.na(data_linear[nama_udara]))
+), row.names = FALSE)
+```
+
+### Jejak rantai MCMC
+
+```{r}
+#| label: fig-mcmc-trace-co
+#| fig-cap: "Jejak rataan log(CO) pada dua rantai setelah burn-in."
+#| fig-width: 9
+#| fig-height: 5
+jejak <- do.call(rbind, lapply(seq_along(rantai_deskriptif), function(i) {
+  rantai <- rantai_deskriptif[[i]]
+  data.frame(Iterasi = 100L + 5L * seq_along(rantai),
+             Rataan = vapply(rantai, function(p) p$mu[1], numeric(1)),
+             Rantai = paste("Rantai", i))
+}))
+grafik_jejak <- ggplot(jejak, aes(Iterasi, Rataan, colour = Rantai)) +
+  geom_line() + geom_point(size = 1.3) +
+  scale_colour_manual(values = unname(warna[metode]), name = NULL) +
+  scale_y_continuous(labels = angka_id) +
+  labs(title = "Jejak rantai MCMC setelah burn-in",
+       subtitle = "Parameter yang ditampilkan adalah rataan log(CO).",
+       y = "Rataan log(CO)")
+grafik_jejak
+```
+
+Kedua rantai berulang kali memasuki rentang yang sama. Grafik ini memeriksa satu parameter secara visual.
+
+### Deret CO teramati dan hasil kedua imputasi
+
+```{r}
+#| label: fig-banding-deret-co
+#| fig-cap: "Deret CO teramati dan hasil dua metode imputasi."
+#| fig-width: 9
+#| fig-height: 6
+periode_co <- function(id, label) {
+  sekitar <- co_hilang | c(FALSE, head(co_hilang, -1L)) | c(tail(co_hilang, -1L), FALSE)
+  nilai <- list(MCMC = ifelse(sekitar[id], data_mcmc$CO[id], NA),
+                "Interpolasi linear" = ifelse(sekitar[id], data_linear$CO[id], NA),
+                Teramati = data_model$CO[id])
+  do.call(rbind, lapply(names(nilai), function(nama) {
+    data.frame(Periode = label, Waktu = data_model$waktu[id], CO = nilai[[nama]], Seri = nama)
+  }))
+}
+
+akhir <- cumsum(jeda$lengths)
+i_jeda <- which.max(ifelse(jeda$values, jeda$lengths, 0L))
+mulai_jeda <- akhir[i_jeda] - jeda$lengths[i_jeda] + 1L
+id_jeda <- seq(max(1L, mulai_jeda - 24L), min(nrow(data_model), akhir[i_jeda] + 24L))
+label_jeda <- sprintf("Jeda %d jam pada %s", jeda$lengths[i_jeda],
+                      format(data_model$waktu[mulai_jeda], "%m/%Y", tz = "UTC"))
+deret <- rbind(periode_co(seq_len(168), "168 jam pertama"),
+               periode_co(id_jeda, label_jeda))
+deret$Seri <- factor(deret$Seri, levels = c(metode, "Teramati"))
+arsiran <- data.frame(Periode = label_jeda, Mulai = data_model$waktu[mulai_jeda],
+                      Akhir = data_model$waktu[akhir[i_jeda]])
+grafik_deret <- ggplot(deret, aes(Waktu, CO, colour = Seri)) +
+  geom_rect(data = arsiran, aes(xmin = Mulai, xmax = Akhir, ymin = -Inf, ymax = Inf),
+            inherit.aes = FALSE, fill = "#F1E9E2", alpha = .6) +
+  geom_line(linewidth = .7, na.rm = TRUE) +
+  facet_wrap(~ Periode, ncol = 1, scales = "free_x") +
+  scale_colour_manual(values = warna, breaks = c("Teramati", metode), name = NULL) +
+  scale_x_datetime(date_labels = "%d/%m", date_breaks = "2 days") +
+  labs(title = "Perbandingan imputasi CO pada dua periode",
+       subtitle = "Area berarsir menunjukkan jeda terpanjang tanpa pengukuran CO.",
+       x = "Tanggal pengamatan", y = satuan_co)
+grafik_deret
+```
+
+Pada jeda terpanjang, interpolasi menghubungkan dua nilai pengapit dengan garis lurus. MCMC dapat menangkap variasi menurut sensor, cuaca, dan waktu yang tersedia. Bentuk deret memperlihatkan perbedaan estimasi pada jam yang CO aslinya tidak tercatat.
+
+```{r}
+#| label: buat-co-sebelum-sesudah-mcmc
+minggu <- seq_len(min(168L, nrow(data_model)))
+panel <- c("Sebelum imputasi", "Sesudah imputasi MCMC")
+pekan_co <- rbind(
+  data.frame(Waktu = data_model$waktu[minggu], CO = data_model$CO[minggu], Panel = panel[1]),
+  data.frame(Waktu = data_model$waktu[minggu], CO = data_mcmc$CO[minggu], Panel = panel[2])
+)
+pekan_co$Panel <- factor(pekan_co$Panel, levels = panel)
+titik_isian <- subset(pekan_co, Panel == panel[2])[co_hilang[minggu], ]
+grafik_sebelum_sesudah <- ggplot(pekan_co, aes(Waktu, CO)) +
+  geom_line(colour = warna[["MCMC"]], linewidth = .7, na.rm = TRUE) +
+  geom_point(data = titik_isian, colour = warna[["Interpolasi linear"]], size = 2) +
+  facet_wrap(~ Panel, ncol = 1) + scale_x_datetime(date_labels = "%d/%m") +
+  labs(x = "Tanggal", y = satuan_co)
+```
+
+### Distribusi nilai pengisi
+
+```{r}
+#| label: fig-banding-distribusi-isian
+#| fig-cap: "Distribusi CO teramati dan nilai pengisi dari kedua metode."
+#| fig-width: 9
+#| fig-height: 5
+isian <- rbind(
+  data.frame(CO = data_model$CO[!co_hilang], Seri = "Teramati"),
+  data.frame(CO = data_mcmc$CO[co_hilang], Seri = "MCMC"),
+  data.frame(CO = data_linear$CO[co_hilang], Seri = "Interpolasi linear")
+)
+isian$Seri <- factor(isian$Seri, levels = c("Interpolasi linear", "MCMC", "Teramati"))
+grafik_isian <- ggplot(isian, aes(CO, Seri, fill = Seri)) +
+  geom_boxplot(width = .5, alpha = .6, outlier.alpha = .3) +
+  scale_fill_manual(values = replace(warna, names(warna) == "Teramati", "#B6CFD2"),
+                    guide = "none") +
+  scale_y_discrete(labels = c(Teramati = "CO teramati", MCMC = "Isian MCMC",
+                              "Interpolasi linear" = "Isian interpolasi linear")) +
+  labs(title = "Distribusi CO teramati dan nilai hasil imputasi",
+       subtitle = sprintf("Kedua kelompok isian mencakup %s jam yang sama.",
+                          angka_id(sum(co_hilang))), x = satuan_co, y = NULL)
+grafik_isian
+```
+
+Median isian MCMC sebesar 1,33 mg/m³, sedangkan median interpolasi sebesar 1,74 mg/m³. Boxplot menunjukkan perbedaan sebaran pada 1.683 jam yang sama. CO asli pada jam tersebut tidak tersedia untuk menghitung galat imputasi.
+
+```{r}
+#| label: buat-mcmc-distribusi-co
+grup_mcmc <- c("CO teramati", "CO hasil imputasi", "CO setelah imputasi")
+distribusi_mcmc <- data.frame(
+  CO = c(data_model$CO[!co_hilang], data_mcmc$CO[co_hilang], data_mcmc$CO),
+  Kelompok = factor(rep(grup_mcmc, c(sum(!co_hilang), sum(co_hilang), nrow(data_mcmc))),
+                    levels = rev(grup_mcmc))
+)
+grafik_distribusi_mcmc <- ggplot(distribusi_mcmc, aes(CO, Kelompok, fill = Kelompok)) +
+  geom_boxplot(outlier.alpha = .3) +
+  scale_fill_manual(values = setNames(c("#A4D5CB", "#F0C1AC", "#D3E9E5"), grup_mcmc),
+                    guide = "none") +
+  labs(x = satuan_co, y = NULL)
+```
+
+## 4. Random Forest dari kedua workflow
+
+Kedua workflow menggunakan Random Forest regresi dengan konfigurasi default `ranger`. Imputasi prediktor berjalan tanpa memasukkan target CO. Model dilatih dengan target CO asli yang teramati dan seed yang sama untuk kedua metode pada setiap fold.
+
+```{r}
+#| label: latih-random-forest
+latih_rf <- function(x_latih, y_latih, seed) {
+  teramati <- !is.na(y_latih)
+  latih <- data.frame(CO = y_latih[teramati], x_latih[teramati, , drop = FALSE])
+  ranger::ranger(CO ~ ., data = latih, seed = seed)
+}
+```
+
+## 5. Evaluasi dengan 5-fold cross-validation
+
+Data dibagi menjadi lima blok waktu berurutan. Setiap blok menjadi data uji satu kali. MCMC mempelajari parameter imputasi dari blok latih, sedangkan interpolasi mengisi prediktor hanya dari pengamatan di dalam masing-masing blok. Kedua workflow dinilai pada target CO asli yang sama. Rancangan ini mengukur estimasi pada blok historis yang ditahan.
+
+```{r}
+#| label: siapkan-lima-fold
+fold <- cut(seq_len(nrow(data_model)), breaks = 5, labels = FALSE)
+x <- data_model[fitur]
+x_linear <- x
+for (k in 1:5) {
+  baris <- which(fold == k)
+  x_linear[baris, ] <- lapply(x[baris, , drop = FALSE], isi_linear,
+                              waktu = waktu_numerik[baris])
+}
+```
+
+### Rancangan validasi
+
+```{r}
+#| label: tabel-blok
+knitr::kable(data.frame(
+  Fold = 1:5,
+  Mulai = tapply(format(data_model$waktu), fold, min),
+  Akhir = tapply(format(data_model$waktu), fold, max),
+  N_jam = as.integer(table(fold))
+), row.names = FALSE)
+```
+
+```{r}
+#| label: uji-satu-fold
+uji_fold <- function(k) {
+  latih <- which(fold != k)
+  uji <- which(fold == k & !co_hilang)
+  seed <- 2561L + k
+  rantai <- fit_mcmc(x[latih, , drop = FALSE], seed)
+  model_mcmc <- latih_rf(isi_mcmc(x[latih, , drop = FALSE], rantai),
+                        data_model$CO[latih], seed)
+  model_linear <- latih_rf(x_linear[latih, , drop = FALSE], data_model$CO[latih], seed)
+
+  pred_mcmc <- predict(model_mcmc, isi_mcmc(x[uji, , drop = FALSE], rantai))$predictions
+  pred_linear <- predict(model_linear, x_linear[uji, , drop = FALSE])$predictions
+  identitas <- data.frame(Fold = k, Baris = uji, Waktu = data_model$waktu[uji],
+                          Aktual = data_model$CO[uji])
+  rbind(transform(identitas, Prediksi = pred_mcmc, Imputasi = "MCMC"),
+        transform(identitas, Prediksi = pred_linear, Imputasi = "Interpolasi linear"))
+}
+```
+
+```{r}
+#| label: prediksi-lima-fold
+prediksi_cv <- do.call(rbind, lapply(1:5, uji_fold))
+prediksi_cv$Imputasi <- factor(prediksi_cv$Imputasi, levels = metode)
+stopifnot(
+  !anyNA(prediksi_cv),
+  identical(prediksi_cv$Baris[prediksi_cv$Imputasi == metode[1]],
+            prediksi_cv$Baris[prediksi_cv$Imputasi == metode[2]]),
+  setequal(prediksi_cv$Baris, which(!co_hilang)),
+  !anyDuplicated(prediksi_cv[c("Baris", "Imputasi")])
+)
+```
+
+```{r}
+#| label: hitung-metrik
+metrik <- function(hasil) {
+  galat <- hasil$Aktual - hasil$Prediksi
+  c(
+    MAE = mean(abs(galat)),
+    RMSE = sqrt(mean(galat^2)),
+    R2 = 1 - sum(galat^2) / sum((hasil$Aktual - mean(hasil$Aktual))^2)
+  )
+}
+```
+
+### Metrik dan galat per blok
+
+```{r}
+#| label: hasil-validasi
+kelompok <- split(prediksi_cv, list(prediksi_cv$Imputasi, prediksi_cv$Fold))
+skor_fold <- do.call(rbind, lapply(kelompok, function(hasil) {
+  data.frame(Fold = hasil$Fold[1], Imputasi = hasil$Imputasi[1],
+             N = nrow(hasil), as.list(metrik(hasil)))
+}))
+skor_gabungan <- t(vapply(split(prediksi_cv, prediksi_cv$Imputasi), metrik, numeric(3)))
+knitr::kable(skor_fold, digits = 3, row.names = FALSE, caption = "Hasil per fold")
+knitr::kable(skor_gabungan, digits = 3, caption = "Hasil gabungan seluruh prediksi uji")
+```
+
+```{r}
+#| label: fig-banding-rf-galat
+#| fig-cap: "MAE dan RMSE kedua metode pada tiap blok uji."
+#| fig-width: 9
+#| fig-height: 5
+galat_fold <- rbind(transform(skor_fold, Galat = MAE, Metrik = "MAE"),
+                   transform(skor_fold, Galat = RMSE, Metrik = "RMSE"))
+grafik_galat <- ggplot(galat_fold, aes(factor(Fold), Galat, fill = Imputasi)) +
+  geom_col(position = "dodge") + facet_wrap(~ Metrik) +
+  scale_fill_manual(values = warna, name = NULL) +
+  scale_y_continuous(labels = angka_id) +
+  labs(title = "Galat Random Forest setelah masing-masing imputasi",
+       subtitle = "Skala galat sama pada kedua panel.", x = "Blok uji",
+       y = expression("Galat (mg/" * m^3 * ")"))
+grafik_galat
+```
+
+MCMC menghasilkan RMSE lebih rendah pada fold 1 dan 3, sedangkan interpolasi lebih rendah pada fold 2, 4, dan 5. Fold 4 memiliki galat terbesar pada kedua metode.
+
+```{r}
+#| label: buat-rf-galat-per-fold
+galat_mcmc <- subset(galat_fold, Imputasi == "MCMC")
+grafik_galat_mcmc <- ggplot(galat_mcmc, aes(factor(Fold), Galat, fill = Metrik)) +
+  geom_col(position = position_dodge(width = .75), width = .65) +
+  geom_text(aes(label = sprintf("%.3f", Galat)),
+            position = position_dodge(width = .75), vjust = -.4, size = 3.4) +
+  scale_fill_manual(values = unname(warna[metode]), name = NULL) +
+  scale_y_continuous(expand = expansion(mult = c(0, .1))) +
+  labs(x = "Blok uji", y = "Galat (mg/m^3)")
+```
+
+### CO aktual versus prediksi Random Forest
+
+```{r}
+#| label: fig-banding-rf-aktual-prediksi
+#| fig-cap: "CO aktual versus prediksi Random Forest untuk kedua metode."
+#| fig-width: 9
+#| fig-height: 5
+grafik_aktual <- ggplot(prediksi_cv, aes(Aktual, Prediksi, colour = Imputasi)) +
+  geom_abline(intercept = 0, slope = 1, linetype = 2) +
+  geom_point(alpha = .22, size = .8) +
+  facet_wrap(~ Imputasi) + coord_equal(xlim = c(0, 12), ylim = c(0, 12)) +
+  scale_colour_manual(values = warna, guide = "none") +
+  labs(title = "CO aktual vs prediksi Random Forest",
+       subtitle = sprintf("Kedua workflow dinilai pada %s pengukuran CO yang sama.",
+                          angka_id(sum(!co_hilang))),
+       x = expression("CO aktual (mg/" * m^3 * ")"),
+       y = expression("CO prediksi (mg/" * m^3 * ")"))
+grafik_aktual
+```
+
+Kedua panel memakai skala dan pengukuran uji yang sama. Pada CO aktual yang tinggi, beberapa prediksi berada di bawah diagonal, sehingga model memperkirakan konsentrasi terlalu rendah pada titik tersebut.
+
+```{r}
+#| label: buat-co-aktual-vs-prediksi-random-forest
+prediksi_mcmc <- subset(prediksi_cv, Imputasi == "MCMC")
+grafik_aktual_mcmc <- ggplot(prediksi_mcmc, aes(Aktual, Prediksi)) +
+  geom_abline(intercept = 0, slope = 1, linetype = 2,
+              colour = warna[["Interpolasi linear"]]) +
+  geom_point(alpha = .23, size = .9, colour = warna[["MCMC"]]) +
+  coord_equal(xlim = c(0, 12), ylim = c(0, 12)) +
+  labs(x = "CO aktual (mg/m^3)", y = "CO prediksi (mg/m^3)")
+```
+
+### Arah dan sebaran residual
+
+```{r}
+#| label: fig-banding-rf-residual
+#| fig-cap: "Sebaran residual kedua metode pada tiap blok uji."
+#| fig-width: 9
+#| fig-height: 5
+prediksi_cv$Residual <- prediksi_cv$Aktual - prediksi_cv$Prediksi
+grafik_residual <- ggplot(prediksi_cv, aes(factor(Fold), Residual, fill = Imputasi)) +
+  geom_hline(yintercept = 0, linetype = 2) +
+  geom_boxplot(alpha = .65, outlier.alpha = .22) +
+  scale_fill_manual(values = warna, name = NULL) +
+  scale_y_continuous(labels = angka_id) +
+  labs(title = "Residual Random Forest pada kedua workflow",
+       subtitle = "Residual positif menunjukkan prediksi lebih rendah daripada pengukuran.",
+       x = "Blok uji", y = expression("CO aktual dikurangi prediksi (mg/" * m^3 * ")"))
+grafik_residual
+```
+
+Residual positif menunjukkan CO aktual lebih tinggi dari prediksi. Sebaran fold 4 memperlihatkan beberapa galat positif yang besar.
+
+```{r}
+#| label: buat-rf-residual-per-fold
+residual_mcmc <- subset(prediksi_cv, Imputasi == "MCMC")
+grafik_residual_mcmc <- ggplot(residual_mcmc, aes(factor(Fold), Residual)) +
+  geom_hline(yintercept = 0, linetype = 2, colour = warna[["Interpolasi linear"]]) +
+  geom_boxplot(fill = "#C3E2DD", outlier.alpha = .33) +
+  labs(x = "Blok uji", y = "Aktual dikurangi prediksi (mg/m^3)")
+```
+
+### Kesimpulan
+
+Pada `r sum(!co_hilang)` pengukuran CO teramati, RMSE gabungan mencapai **`r sprintf("%.3f", skor_gabungan["MCMC", "RMSE"])` mg/m³ untuk MCMC** dan **`r sprintf("%.3f", skor_gabungan["Interpolasi linear", "RMSE"])` mg/m³ untuk interpolasi linear**. Untuk dataset ini, interpolasi menghasilkan RMSE Random Forest gabungan lebih rendah. Hasil tersebut menggambarkan prediksi setelah imputasi prediktor pada blok historis. Keakuratan pengisian CO pada jam yang memang hilang memerlukan nilai referensi yang tidak tersedia pada jam tersebut.
+
+## Ekspor gambar
+
+```{r}
+#| label: daftar-gambar
+gambar <- list(
+  "eda-kelengkapan-variabel.png" = grafik_hilang,
+  "eda-pola-co-hilang.png" = grafik_pola,
+  "eda-panjang-jeda-co.png" = grafik_jeda,
+  "eda-distribusi-variabel.png" = grafik_hist,
+  "eda-tren-co.png" = grafik_tren,
+  "eda-profil-co-per-jam.png" = grafik_jam,
+  "heatmap-spearman.png" = grafik_spearman,
+  "eda-hubungan-prediktor-co.png" = grafik_sebar,
+  "mcmc-trace-co.png" = grafik_jejak,
+  "co-sebelum-sesudah-mcmc.png" = grafik_sebelum_sesudah,
+  "mcmc-distribusi-co.png" = grafik_distribusi_mcmc,
+  "banding-imputasi-deret-co.png" = grafik_deret,
+  "banding-imputasi-distribusi-co.png" = grafik_isian,
+  "co-aktual-vs-prediksi-random-forest.png" = grafik_aktual_mcmc,
+  "rf-galat-per-fold.png" = grafik_galat_mcmc,
+  "rf-residual-per-fold.png" = grafik_residual_mcmc,
+  "banding-rf-aktual-prediksi.png" = grafik_aktual,
+  "banding-rf-galat-per-fold.png" = grafik_galat,
+  "banding-rf-residual.png" = grafik_residual
+)
+```
+
+```{r}
+#| label: ekspor-png
+folder_gambar <- get0("params", ifnotfound = list())$folder_gambar
+if (is.null(folder_gambar)) folder_gambar <- "output/figures-r"
+dir.create(folder_gambar, recursive = TRUE, showWarnings = FALSE)
+
+tinggi <- setNames(rep(5, length(gambar)), names(gambar))
+tinggi[c("eda-pola-co-hilang.png", "eda-distribusi-variabel.png", "heatmap-spearman.png",
+         "eda-hubungan-prediktor-co.png", "co-sebelum-sesudah-mcmc.png",
+         "banding-imputasi-deret-co.png", "co-aktual-vs-prediksi-random-forest.png")] <- 6
+tinggi[c("mcmc-distribusi-co.png", "banding-imputasi-distribusi-co.png")] <- 4
+
+for (nama in names(gambar)) {
+  ggsave(file.path(folder_gambar, nama), plot = gambar[[nama]],
+         width = 9.6, height = tinggi[[nama]], dpi = 160, bg = "white")
+}
+
+banner_tujuan <- file.path(folder_gambar, basename(banner))
+if (normalizePath(banner, mustWork = TRUE) != normalizePath(banner_tujuan, mustWork = FALSE)) {
+  stopifnot(file.copy(banner, banner_tujuan, overwrite = TRUE))
+}
+```
